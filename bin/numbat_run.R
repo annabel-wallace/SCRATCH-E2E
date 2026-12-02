@@ -304,6 +304,29 @@ if (has_fastcluster) {
   utils::assignInNamespace("upgma", .upgma, ns = "numbat")
 }
 
+# numbat:::smooth_expression smooths the genes x cells matrix with caTools::runmean(),
+# which calls .C() and so fails ("long vectors not supported in .C") once the matrix
+# has 2^31 - 1 or more entries (DFCI4: 12,388 genes x 176,747 cells = 2.19e9).
+# runmean smooths every column independently, so running it on blocks of columns gives
+# exactly the same result. Below the limit the original function is called unchanged.
+local({
+  orig <- caTools::runmean
+  max_len <- as.numeric(Sys.getenv("NUMBAT_RUNMEAN_MAX_LEN", "2147483647"))
+  runmean_blocked <- function(x, ...) {
+    if (!is.matrix(x) || length(x) < max_len) return(orig(x, ...))
+    step <- max(1L, as.integer(floor((max_len - 1) / nrow(x))))
+    out <- matrix(NA_real_, nrow(x), ncol(x))   # like runmean: no dimnames (Numbat sets them afterwards)
+    for (s in seq(1L, ncol(x), by = step)) {
+      cols <- s:min(s + step - 1L, ncol(x))
+      out[, cols] <- orig(x[, cols, drop = FALSE], ...)
+    }
+    out
+  }
+  utils::assignInNamespace("runmean", runmean_blocked, ns = "caTools")
+  message(sprintf("[%s] caTools::runmean patched: matrices >= %.0f entries are smoothed in column blocks.",
+                  group_id, max_len))
+})
+
 init_dist <- tolower(Sys.getenv("NUMBAT_INIT_DIST", "numbat"))
 init_pcs  <- suppressWarnings(as.integer(Sys.getenv("NUMBAT_INIT_PCS", "50")))
 # Numbat's own exp_hclust calls stats::hclust, so above the limit it cannot be
